@@ -59,7 +59,7 @@
 </head>
 <body>
 
-<h1>ERG Rider <small id="ver">v1.1</small></h1>
+<h1>ERG Rider <small id="ver">v1.2</small></h1>
 
 <!-- Devices -->
 <div class="panel">
@@ -138,6 +138,12 @@
 </div>
 
 <details class="panel">
+  <summary>Trainer details</summary>
+  <div class="help">What the trainer is sending. If a reading is missing, take a screenshot of this while pedalling.</div>
+  <pre id="diag" style="white-space:pre-wrap; word-break:break-all; font-size:12px; color:var(--muted); margin:6px 0 0"></pre>
+</details>
+
+<details class="panel">
   <summary>Tips</summary>
   <div class="help">
     • Open this page in the <b>Bluefy</b> app. Safari cannot use Bluetooth.<br>
@@ -160,6 +166,27 @@ const FTMS_CONTROL_POINT = 0x2AD9;
 const FTMS_STATUS = 0x2ADA;
 const HR_SERVICE = 0x180D;
 const HR_MEASUREMENT = 0x2A37;
+const CP_SERVICE = 0x1818, CP_MEASUREMENT = 0x2A63;   // Cycling Power
+const CSC_SERVICE = 0x1816, CSC_MEASUREMENT = 0x2A5B; // Cycling Speed & Cadence
+const WHEEL_M = 2.105; // 700x25c wheel circumference
+const diag = { services: [], ibd: "", cps: "", csc: "", notes: [] };
+const hex = dv => Array.from(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength)).map(b => b.toString(16).padStart(2, "0")).join(" ");
+
+// Turns cumulative revolution counters (wheel or crank) into revolutions per second.
+class RevCounter {
+  constructor(timeRes, revMod) { this.timeRes = timeRes; this.revMod = revMod; this.prev = null; this.rate = null; this.lastMove = 0; }
+  update(revs, time) {
+    const now = Date.now();
+    if (this.prev) {
+      const dRev = (revs - this.prev.revs + this.revMod) % this.revMod;
+      const dT = ((time - this.prev.time + 65536) % 65536) / this.timeRes;
+      if (dT > 0 && dRev < 1000) { this.rate = dRev / dT; this.lastMove = now; }
+      else if (now - this.lastMove > 3000) this.rate = 0;
+    }
+    this.prev = { revs, time };
+    return this.rate;
+  }
+}
 
 const $ = id => document.getElementById(id);
 const DEMO = new URLSearchParams(location.search).has("demo");
@@ -381,9 +408,10 @@ class FtmsTrainer {
     this.cp.addEventListener("characteristicvaluechanged", e => this.onCpResponse(e.target.value));
     data.addEventListener("characteristicvaluechanged", e => {
       const d = parseIndoorBikeData(e.target.value), now = Date.now();
+      diag.ibd = "flags 0x" + e.target.value.getUint16(0, true).toString(16).padStart(4, "0") + " · " + hex(e.target.value) + " → " + JSON.stringify(d);
       if (d.power != null) { live.power = d.power; live.powerAt = now; }
-      if (d.cadence != null) { live.cadence = d.cadence; live.cadAt = now; }
-      if (d.speed != null) { live.speed = d.speed; live.speedAt = now; }
+      if (d.cadence != null) { this.ftmsCad = true; live.cadence = d.cadence; live.cadAt = now; }
+      if (d.speed != null && (d.speed > 0 || !this.altSpeed)) { this.ftmsSpeed = true; live.speed = d.speed; live.speedAt = now; }
       if (d.hr && !hrDev) { live.hr = d.hr; live.hrAt = now; }
       render();
     });
@@ -392,9 +420,43 @@ class FtmsTrainer {
       const st = await svc.getCharacteristic(FTMS_STATUS);
       await st.startNotifications();
     } catch { /* optional */ }
+    await this.extraServices(server);
     await this.write([0x00]);          // Request control
     await this.write([0x07]).catch(() => {}); // Start or resume (some trainers reject; harmless)
     if (this.lastTarget != null) await this.setTarget(this.lastTarget, true);
+  }
+  // Some trainers send cadence/speed only on the Cycling Power or Speed & Cadence services.
+  async extraServices(server) {
+    try { diag.services = (await server.getPrimaryServices()).map(s => s.uuid.slice(4, 8)); } catch { diag.services = ["(could not list)"]; }
+    const wheel = new RevCounter(2048, 2 ** 32), crank = new RevCounter(1024, 65536);
+    const wheelCsc = new RevCounter(1024, 2 ** 32), crankCsc = new RevCounter(1024, 65536);
+    const useCad = rpm => { if (rpm == null) return; if (!this.ftmsCad || Date.now() - live.cadAt > 3000) { live.cadence = rpm; live.cadAt = Date.now(); } };
+    const useSpeed = kmh => { if (kmh == null) return; this.altSpeed = kmh > 0;
+      if (!this.ftmsSpeed || !live.speed || Date.now() - live.speedAt > 3000) { live.speed = kmh; live.speedAt = Date.now(); } };
+    try {
+      const ch = await (await server.getPrimaryService(CP_SERVICE)).getCharacteristic(CP_MEASUREMENT);
+      ch.addEventListener("characteristicvaluechanged", e => {
+        const dv = e.target.value; diag.cps = hex(dv);
+        const f = dv.getUint16(0, true); let o = 4;
+        if (f & 0x01) o += 1; if (f & 0x04) o += 2;
+        if (f & 0x10) { useSpeed(wheel.update(dv.getUint32(o, true), dv.getUint16(o + 4, true)) * WHEEL_M * 3.6); o += 6; }
+        if (f & 0x20) { const r = crank.update(dv.getUint16(o, true), dv.getUint16(o + 2, true)); useCad(r == null ? null : r * 60); o += 4; }
+        if (!(f & 0x10) && !(f & 0x20)) diag.cps += " (no speed/cadence in it)";
+        render();
+      });
+      await ch.startNotifications(); diag.notes.push("cycling power: subscribed");
+    } catch (e) { diag.notes.push("cycling power: " + e.message); }
+    try {
+      const ch = await (await server.getPrimaryService(CSC_SERVICE)).getCharacteristic(CSC_MEASUREMENT);
+      ch.addEventListener("characteristicvaluechanged", e => {
+        const dv = e.target.value; diag.csc = hex(dv);
+        const f = dv.getUint8(0); let o = 1;
+        if (f & 0x01) { const r = wheelCsc.update(dv.getUint32(o, true), dv.getUint16(o + 4, true)); useSpeed(r == null ? null : r * WHEEL_M * 3.6); o += 6; }
+        if (f & 0x02) { const r = crankCsc.update(dv.getUint16(o, true), dv.getUint16(o + 2, true)); useCad(r == null ? null : r * 60); }
+        render();
+      });
+      await ch.startNotifications(); diag.notes.push("speed/cadence: subscribed");
+    } catch (e) { diag.notes.push("speed/cadence: " + e.message); }
   }
   onCpResponse(dv) {
     if (dv.getUint8(0) !== 0x80 || !this.pending) return;
@@ -450,7 +512,7 @@ async function connectTrainer() {
     if (DEMO) t = new DemoTrainer();
     else {
       if (!navigator.bluetooth) throw new Error("This browser has no Bluetooth. Open the page in the Bluefy app.");
-      const device = await navigator.bluetooth.requestDevice({ filters: [{ services: [FTMS_SERVICE] }] });
+      const device = await navigator.bluetooth.requestDevice({ filters: [{ services: [FTMS_SERVICE] }], optionalServices: [CP_SERVICE, CSC_SERVICE, 0x180A] });
       t = new FtmsTrainer(device);
       device.addEventListener("gattserverdisconnected", () => onTrainerLost(t));
     }
@@ -627,6 +689,10 @@ function render() {
   $("vCad").textContent = live.cadence == null || stale(live.cadAt) ? "--" : Math.round(live.cadence);
   $("vHr").textContent = live.hr == null || stale(live.hrAt) ? "--" : live.hr;
   $("vBias").textContent = Math.round(bias * 100) + "%";
+  if (!render.diagAt || Date.now() - render.diagAt > 1000) {
+    render.diagAt = Date.now();
+    $("diag").textContent = trainer ? `Services: ${diag.services.join(", ") || "-"}\n${diag.notes.join("\n")}\nFTMS bike data: ${diag.ibd || "nothing yet"}\nCycling power: ${diag.cps || "nothing yet"}\nSpeed/cadence: ${diag.csc || "nothing yet"}` : "Connect the trainer first.";
+  }
   const sp = currentSpeed();
   $("vSpeed").textContent = sp ? sp.kmh.toFixed(1) : "--";
   $("lSpeed").textContent = sp && sp.est ? "Speed (est.)" : "Speed";
