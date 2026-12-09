@@ -1,0 +1,684 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#111418">
+<title>ERG Rider</title>
+<style>
+  :root {
+    --bg: #111418; --panel: #1b2027; --line: #2b323c; --text: #e9edf2; --muted: #8b95a3;
+    --accent: #3fa7ff; --ok: #3ecf8e; --warn: #ffb547; --bad: #ff5d5d; --hr: #ff6b81;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { padding: max(10px, env(safe-area-inset-top)) 12px max(14px, env(safe-area-inset-bottom)); }
+  h1 { font-size: 18px; margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; }
+  h1 small { font-weight: 400; color: var(--muted); font-size: 12px; }
+  button { font: inherit; border: 0; border-radius: 10px; padding: 12px 10px; background: var(--line);
+    color: var(--text); font-weight: 600; cursor: pointer; }
+  button:active { filter: brightness(1.3); }
+  button:disabled { opacity: .4; }
+  button.primary { background: var(--accent); color: #06121f; }
+  button.ok { background: var(--ok); color: #04170e; }
+  button.bad { background: var(--bad); color: #1d0505; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 10px; margin-bottom: 10px; }
+  .dev { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--bad); flex: none; }
+  .dot.on { background: var(--ok); }
+  .dot.wait { background: var(--warn); }
+  .devname { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 8px 10px; text-align: center; }
+  .tile .lbl { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .tile .val { font-size: 44px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .tile .val small { font-size: 16px; color: var(--muted); font-weight: 500; }
+  .tile.big { grid-column: span 2; }
+  .tile.big .val { font-size: 64px; }
+  #tTarget .val { color: var(--accent); }
+  #tHr .val { color: var(--hr); }
+  .stepinfo { font-size: 14px; color: var(--muted); text-align: center; margin: 6px 0 2px; min-height: 18px; }
+  .stepinfo b { color: var(--text); }
+  canvas { width: 100%; height: 90px; display: block; }
+  textarea { width: 100%; min-height: 150px; background: #0c0f13; color: var(--text); border: 1px solid var(--line);
+    border-radius: 10px; padding: 8px; font: 15px ui-monospace, Menlo, monospace; }
+  input, select { font: inherit; background: #0c0f13; color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+  label { font-size: 13px; color: var(--muted); }
+  .msg { font-size: 13px; color: var(--muted); margin-top: 6px; min-height: 16px; }
+  .msg.err { color: var(--bad); }
+  details summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+  .help { font-size: 13px; color: var(--muted); line-height: 1.45; }
+  .help code { color: var(--text); }
+  .hidden { display: none !important; }
+  .adj button { padding: 10px 0; }
+</style>
+</head>
+<body>
+
+<h1>ERG Rider <small id="ver">v1.0</small></h1>
+
+<!-- Devices -->
+<div class="panel">
+  <div class="row" style="align-items:center">
+    <div class="dev"><span class="dot" id="dTrainer"></span><div><div>Trainer</div><div class="devname" id="nTrainer">not connected</div></div></div>
+    <button id="btnTrainer" style="flex:0 0 110px">Connect</button>
+  </div>
+  <div class="row" style="align-items:center; margin-top:8px">
+    <div class="dev"><span class="dot" id="dHr"></span><div><div>Heart rate</div><div class="devname" id="nHr">not connected</div></div></div>
+    <button id="btnHr" style="flex:0 0 110px">Connect</button>
+  </div>
+  <div class="msg" id="msg"></div>
+</div>
+
+<!-- Live display -->
+<div class="grid">
+  <div class="tile big" id="tTarget"><div class="lbl">Target</div><div class="val"><span id="vTarget">--</span><small> W</small></div></div>
+  <div class="tile"><div class="lbl">Power</div><div class="val"><span id="vPower">--</span><small> W</small></div></div>
+  <div class="tile" id="tHr"><div class="lbl">Heart rate</div><div class="val"><span id="vHr">--</span><small> bpm</small></div></div>
+  <div class="tile"><div class="lbl">Cadence</div><div class="val"><span id="vCad">--</span><small> rpm</small></div></div>
+  <div class="tile"><div class="lbl">Step left</div><div class="val" id="vStepLeft">--:--</div></div>
+  <div class="tile"><div class="lbl">Elapsed</div><div class="val" id="vElapsed">0:00</div></div>
+  <div class="tile"><div class="lbl">Total left</div><div class="val" id="vTotalLeft">--:--</div></div>
+</div>
+<div class="stepinfo" id="stepInfo"></div>
+<div class="panel" style="padding:6px"><canvas id="profile"></canvas></div>
+
+<!-- Controls -->
+<div class="panel">
+  <div class="row">
+    <button class="ok" id="btnStart">Start</button>
+    <button id="btnSkip" disabled>Skip step</button>
+    <button class="bad" id="btnStop" disabled>Finish</button>
+  </div>
+  <div class="row adj" style="margin-top:8px; align-items:center">
+    <button id="btnMinus">−5%</button>
+    <div style="text-align:center; font-size:14px">Intensity<br><b id="vBias">100%</b></div>
+    <button id="btnPlus">+5%</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <button id="btnExportTcx" disabled>Save TCX</button>
+    <button id="btnExportCsv" disabled>Save CSV</button>
+  </div>
+</div>
+
+<!-- Workout editor -->
+<div class="panel">
+  <div class="row" style="align-items:center; margin-bottom:8px">
+    <select id="selWorkout"></select>
+    <button id="btnSave" style="flex:0 0 70px">Save</button>
+    <button id="btnDelete" style="flex:0 0 70px">Delete</button>
+  </div>
+  <input id="wName" placeholder="Workout name" style="width:100%; margin-bottom:8px">
+  <textarea id="wText" spellcheck="false"></textarea>
+  <div class="row" style="align-items:center; margin-top:8px">
+    <label for="ftp" style="flex:0 0 auto">FTP (for % steps)</label>
+    <input id="ftp" type="number" inputmode="numeric" min="50" max="600" value="250" style="flex:0 0 90px">
+    <span></span>
+  </div>
+  <div class="msg" id="wMsg"></div>
+  <details style="margin-top:6px">
+    <summary>How to write a workout</summary>
+    <div class="help">
+      One step per line: <b>duration</b> then <b>power</b>.<br>
+      <code>10m 150</code> 10 minutes at 150 W<br>
+      <code>30s 400w</code> 30 seconds at 400 W<br>
+      <code>1:30 200</code> 1 minute 30 at 200 W<br>
+      <code>5m 120-200</code> ramp from 120 to 200 W<br>
+      <code>20m 90%</code> 90% of your FTP<br>
+      <code>5x 1m 300, 2m 150</code> repeat 5 times<br>
+      Lines starting with <code>#</code> are comments.
+    </div>
+  </details>
+</div>
+
+<details class="panel">
+  <summary>Tips</summary>
+  <div class="help">
+    • Open this page in the <b>Bluefy</b> app. Safari cannot use Bluetooth.<br>
+    • Close Zwift, the Elite app, or any other app using the trainer first. The Tuo accepts only one controller over Bluetooth.<br>
+    • Pump the tyre to the same pressure each ride and warm up 5 to 10 minutes. A wheel-on trainer is less accurate when cold.<br>
+    • Keep the screen on and Bluefy in front during the ride. Set iPhone Auto-Lock to Never if the screen still dims.<br>
+    • In ERG mode, power stays the same in any gear. A middle gear (e.g. 50×17) feels best.<br>
+    • After riding, “Save TCX” makes a file you can upload to Strava or intervals.icu.
+  </div>
+</details>
+
+<script>
+"use strict";
+
+// ---------- Bluetooth UUIDs ----------
+const FTMS_SERVICE = 0x1826;
+const INDOOR_BIKE_DATA = 0x2AD2;
+const FTMS_CONTROL_POINT = 0x2AD9;
+const FTMS_STATUS = 0x2ADA;
+const HR_SERVICE = 0x180D;
+const HR_MEASUREMENT = 0x2A37;
+
+const $ = id => document.getElementById(id);
+const DEMO = new URLSearchParams(location.search).has("demo");
+
+// ---------- State ----------
+const live = { power: null, cadence: null, hr: null, speed: null, powerAt: 0, cadAt: 0, hrAt: 0 };
+let trainer = null;   // { device, cp, sendTarget(w) }
+let hrDev = null;
+let ride = null;      // { steps, startMs, elapsed, running, stepIdx, samples, lastSent }
+let bias = 1.0;
+
+function msg(text, err) { const m = $("msg"); m.textContent = text || ""; m.className = "msg" + (err ? " err" : ""); }
+function fmt(sec) {
+  sec = Math.max(0, Math.round(sec));
+  const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+  return (h ? h + ":" + String(m).padStart(2, "0") : m) + ":" + String(s).padStart(2, "0");
+}
+
+// ---------- Workout parsing ----------
+function parseDuration(t) {
+  t = t.toLowerCase();
+  let m;
+  if ((m = t.match(/^(\d+):(\d{1,2})(?::(\d{1,2}))?$/))) {
+    return m[3] !== undefined ? (+m[1]) * 3600 + (+m[2]) * 60 + (+m[3]) : (+m[1]) * 60 + (+m[2]);
+  }
+  if ((m = t.match(/^(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?:in)?)?(?:(\d+(?:\.\d+)?)s(?:ec)?)?$/)) && (m[1] || m[2] || m[3])) {
+    return Math.round((+(m[1] || 0)) * 3600 + (+(m[2] || 0)) * 60 + (+(m[3] || 0)));
+  }
+  return null;
+}
+function parsePower(t, ftp) {
+  t = t.toLowerCase().replace(/w$/, "");
+  let m;
+  const one = s => {
+    if (/^\d+(\.\d+)?%$/.test(s)) return Math.round(parseFloat(s) / 100 * ftp);
+    if (/^\d+$/.test(s)) return +s;
+    return null;
+  };
+  if ((m = t.match(/^([\d.]+%?)w?-([\d.]+%?)$/))) {
+    const a = one(m[1]), b = one(m[2]);
+    return a !== null && b !== null ? [a, b] : null;
+  }
+  const v = one(t);
+  return v === null ? null : [v, v];
+}
+function parseStep(s, ftp) {
+  const parts = s.trim().split(/\s+/);
+  if (parts.length !== 2) throw new Error(`"${s.trim()}": expected "duration power", e.g. "10m 150"`);
+  const d = parseDuration(parts[0]);
+  if (!d || d <= 0) throw new Error(`"${parts[0]}" is not a duration (try 10m, 30s or 1:30)`);
+  const p = parsePower(parts[1], ftp);
+  if (!p) throw new Error(`"${parts[1]}" is not a power (try 150, 150w, 90% or 120-200)`);
+  if (p[0] > 1500 || p[1] > 1500) throw new Error(`${parts[1]}: power above 1500 W`);
+  return { dur: d, from: p[0], to: p[1] };
+}
+function parseWorkout(text, ftp) {
+  const steps = [];
+  text.split(/\n/).forEach((raw, i) => {
+    const line = raw.replace(/#.*/, "").trim();
+    if (!line) return;
+    try {
+      const rep = line.match(/^(\d+)\s*x\s*\(?(.+?)\)?$/i);
+      if (rep) {
+        const inner = rep[2].split(/[,;/]/).map(x => parseStep(x, ftp));
+        for (let k = 0; k < +rep[1]; k++) inner.forEach((st, j) => steps.push({ ...st, label: `Rep ${k + 1}/${rep[1]}` }));
+      } else {
+        steps.push(parseStep(line, ftp));
+      }
+    } catch (e) { throw new Error(`Line ${i + 1}: ${e.message}`); }
+  });
+  if (!steps.length) throw new Error("The workout has no steps.");
+  let t = 0;
+  steps.forEach(s => { s.start = t; t += s.dur; });
+  return steps;
+}
+function targetAt(steps, sec) {
+  for (let i = 0; i < steps.length; i++) {
+    const s = steps[i];
+    if (sec < s.start + s.dur) {
+      const f = (sec - s.start) / s.dur;
+      return { idx: i, watts: Math.round(s.from + (s.to - s.from) * f) };
+    }
+  }
+  return { idx: steps.length, watts: null };
+}
+function totalDur(steps) { const l = steps[steps.length - 1]; return l.start + l.dur; }
+
+// ---------- Workout library (saved on this phone) ----------
+const DEFAULT_WORKOUTS = {
+  "Warm-up + 30 min at 250 W": "# 10 min warm-up, 30 min steady, cool-down\n10m 150\n30m 250\n5m 120",
+  "4 x 4 min VO2": "10m 120-180\n4x 4m 300, 3m 140\n8m 120",
+  "Sweet spot 3 x 10": "10m 150\n3x 10m 90%, 3m 55%\n5m 120",
+  "30/30 intervals": "10m 150\n15x 30s 350, 30s 120\n5m 120\n15x 30s 350, 30s 120\n10m 120",
+};
+function loadLib() {
+  try { return JSON.parse(localStorage.getItem("erg.workouts")) || { ...DEFAULT_WORKOUTS }; }
+  catch { return { ...DEFAULT_WORKOUTS }; }
+}
+function saveLib(lib) { localStorage.setItem("erg.workouts", JSON.stringify(lib)); }
+let lib = loadLib();
+function refreshSelect(sel) {
+  const s = $("selWorkout");
+  s.innerHTML = "";
+  Object.keys(lib).forEach(n => { const o = document.createElement("option"); o.value = o.textContent = n; s.appendChild(o); });
+  if (sel && lib[sel] !== undefined) s.value = sel;
+  $("wName").value = s.value; $("wText").value = lib[s.value] || "";
+  validate();
+}
+$("selWorkout").onchange = () => { $("wName").value = $("selWorkout").value; $("wText").value = lib[$("selWorkout").value]; localStorage.setItem("erg.last", $("selWorkout").value); validate(); };
+$("btnSave").onclick = () => {
+  const n = $("wName").value.trim() || "My workout";
+  lib[n] = $("wText").value; saveLib(lib); refreshSelect(n); localStorage.setItem("erg.last", n);
+  $("wMsg").textContent = "Saved on this phone.";
+};
+$("btnDelete").onclick = () => {
+  const n = $("selWorkout").value;
+  if (Object.keys(lib).length <= 1) return;
+  delete lib[n]; saveLib(lib); refreshSelect();
+};
+$("ftp").value = localStorage.getItem("erg.ftp") || 250;
+$("ftp").oninput = () => { localStorage.setItem("erg.ftp", $("ftp").value); validate(); };
+$("wText").oninput = validate;
+
+function validate() {
+  if (ride) return;
+  try {
+    const steps = parseWorkout($("wText").value, +$("ftp").value || 250);
+    const t = totalDur(steps);
+    const kj = steps.reduce((a, s) => a + (s.from + s.to) / 2 * s.dur, 0) / 1000;
+    $("wMsg").className = "msg";
+    $("wMsg").textContent = `${steps.length} steps · ${fmt(t)} · about ${Math.round(kj)} kJ`;
+    drawProfile(steps, null);
+    $("btnStart").disabled = false;
+    return steps;
+  } catch (e) {
+    $("wMsg").className = "msg err"; $("wMsg").textContent = e.message;
+    $("btnStart").disabled = true; drawProfile(null, null);
+    return null;
+  }
+}
+
+// ---------- Profile chart ----------
+function drawProfile(steps, nowSec) {
+  const c = $("profile"), dpr = window.devicePixelRatio || 1;
+  const w = c.clientWidth, h = c.clientHeight;
+  c.width = w * dpr; c.height = h * dpr;
+  const g = c.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, w, h);
+  if (!steps) return;
+  const T = totalDur(steps);
+  const maxW = Math.max(...steps.map(s => Math.max(s.from, s.to))) * 1.1 || 1;
+  const X = s => s / T * w, Y = p => h - p / maxW * (h - 4);
+  steps.forEach((s, i) => {
+    const mid = (s.from + s.to) / 2;
+    const ftp = +$("ftp").value || 250;
+    const r = mid / ftp;
+    g.fillStyle = r < .6 ? "#5b6b7d" : r < .76 ? "#3fa7ff" : r < .9 ? "#3ecf8e" : r < 1.05 ? "#ffd447" : r < 1.2 ? "#ff9447" : "#ff5d5d";
+    if (ride && i < ride.stepIdx) g.globalAlpha = .45; else g.globalAlpha = 1;
+    g.beginPath();
+    g.moveTo(X(s.start), h); g.lineTo(X(s.start), Y(s.from));
+    g.lineTo(X(s.start + s.dur), Y(s.to)); g.lineTo(X(s.start + s.dur), h); g.closePath(); g.fill();
+  });
+  g.globalAlpha = 1;
+  if (ride && ride.samples.length > 1) {
+    g.strokeStyle = "#ffffff"; g.lineWidth = 1.2; g.beginPath();
+    ride.samples.forEach((p, i) => { if (p.power == null) return; const x = X(p.t), y = Y(Math.min(p.power, maxW)); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.stroke();
+    g.strokeStyle = "#ff6b81"; g.beginPath();
+    const hrMax = 200;
+    ride.samples.forEach((p, i) => { if (p.hr == null) return; const x = X(p.t), y = h - p.hr / hrMax * (h - 4); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.stroke();
+  }
+  if (nowSec != null) {
+    g.fillStyle = "#fff"; g.fillRect(Math.min(X(nowSec), w - 2), 0, 2, h);
+  }
+}
+window.addEventListener("resize", () => drawProfile(ride ? ride.steps : validate(), ride ? ride.elapsed : null));
+
+// ---------- Trainer (FTMS) ----------
+function parseIndoorBikeData(dv) {
+  let o = 0;
+  const flags = dv.getUint16(o, true); o += 2;
+  const out = {};
+  if (!(flags & 0x0001)) { out.speed = dv.getUint16(o, true) / 100; o += 2; } // km/h
+  if (flags & 0x0002) o += 2;                                                     // avg speed
+  if (flags & 0x0004) { out.cadence = dv.getUint16(o, true) / 2; o += 2; }       // rpm
+  if (flags & 0x0008) o += 2;                                                     // avg cadence
+  if (flags & 0x0010) o += 3;                                                     // total distance
+  if (flags & 0x0020) o += 2;                                                     // resistance level
+  if (flags & 0x0040) { out.power = dv.getInt16(o, true); o += 2; }              // W
+  if (flags & 0x0080) o += 2;                                                     // avg power
+  if (flags & 0x0100) o += 5;                                                     // energy
+  if (flags & 0x0200) { out.hr = dv.getUint8(o); o += 1; }
+  return out;
+}
+
+class FtmsTrainer {
+  constructor(device) { this.device = device; this.queue = Promise.resolve(); this.pending = null; this.lastTarget = null; }
+  async connect() {
+    const server = await this.device.gatt.connect();
+    const svc = await server.getPrimaryService(FTMS_SERVICE);
+    this.cp = await svc.getCharacteristic(FTMS_CONTROL_POINT);
+    const data = await svc.getCharacteristic(INDOOR_BIKE_DATA);
+    await this.cp.startNotifications();
+    this.cp.addEventListener("characteristicvaluechanged", e => this.onCpResponse(e.target.value));
+    data.addEventListener("characteristicvaluechanged", e => {
+      const d = parseIndoorBikeData(e.target.value), now = Date.now();
+      if (d.power != null) { live.power = d.power; live.powerAt = now; }
+      if (d.cadence != null) { live.cadence = d.cadence; live.cadAt = now; }
+      if (d.speed != null) live.speed = d.speed;
+      if (d.hr && !hrDev) { live.hr = d.hr; live.hrAt = now; }
+      render();
+    });
+    await data.startNotifications();
+    try {
+      const st = await svc.getCharacteristic(FTMS_STATUS);
+      await st.startNotifications();
+    } catch { /* optional */ }
+    await this.write([0x00]);          // Request control
+    await this.write([0x07]).catch(() => {}); // Start or resume (some trainers reject; harmless)
+    if (this.lastTarget != null) await this.setTarget(this.lastTarget, true);
+  }
+  onCpResponse(dv) {
+    if (dv.getUint8(0) !== 0x80 || !this.pending) return;
+    const op = dv.getUint8(1), res = dv.getUint8(2);
+    if (op === this.pending.op) { const p = this.pending; this.pending = null; clearTimeout(p.timer); res === 1 ? p.ok() : p.fail(new Error(`Trainer refused command ${op} (code ${res})`)); }
+  }
+  write(bytes) {
+    const run = () => new Promise((ok, fail) => {
+      // Some trainers skip the reply: treat silence as success so the ride keeps going.
+      const timer = setTimeout(() => { this.pending = null; ok(); }, 2000);
+      this.pending = { op: bytes[0], ok, fail, timer };
+      const w = this.cp.writeValueWithResponse ? this.cp.writeValueWithResponse(new Uint8Array(bytes)) : this.cp.writeValue(new Uint8Array(bytes));
+      w.catch(e => { clearTimeout(timer); this.pending = null; fail(e); });
+    });
+    const p = this.queue.then(run, run);
+    this.queue = p.catch(() => {});
+    return p;
+  }
+  async setTarget(watts, force) {
+    watts = Math.max(0, Math.min(2000, Math.round(watts)));
+    if (!force && watts === this.lastTarget) return;
+    this.lastTarget = watts;
+    try {
+      await this.write([0x05, watts & 0xff, (watts >> 8) & 0xff]);
+    } catch (e) {
+      // Control can be lost after a hiccup: ask for it again once, then retry.
+      try { await this.write([0x00]); await this.write([0x05, watts & 0xff, (watts >> 8) & 0xff]); }
+      catch (e2) { msg("Could not set power: " + e2.message, true); }
+    }
+  }
+  async release() { try { await this.write([0x01]); } catch {} }
+}
+
+// Simulated devices for testing without hardware: open the page with ?demo
+class DemoTrainer {
+  constructor() { this.device = { name: "Demo trainer" }; this.lastTarget = 100; }
+  async connect() {
+    setInterval(() => {
+      const t = this.lastTarget ?? 100;
+      live.power = Math.round(t + (Math.random() - .5) * 12); live.powerAt = Date.now();
+      live.cadence = Math.round(88 + (Math.random() - .5) * 6); live.cadAt = Date.now();
+      live.speed = 32; render();
+    }, 1000);
+  }
+  async setTarget(w) { this.lastTarget = Math.round(w); }
+  async release() {}
+}
+
+async function connectTrainer() {
+  try {
+    msg("");
+    let t;
+    if (DEMO) t = new DemoTrainer();
+    else {
+      if (!navigator.bluetooth) throw new Error("This browser has no Bluetooth. Open the page in the Bluefy app.");
+      const device = await navigator.bluetooth.requestDevice({ filters: [{ services: [FTMS_SERVICE] }] });
+      t = new FtmsTrainer(device);
+      device.addEventListener("gattserverdisconnected", () => onTrainerLost(t));
+    }
+    setDot("dTrainer", "wait");
+    await t.connect();
+    trainer = t;
+    setDot("dTrainer", "on"); $("nTrainer").textContent = t.device.name || "FTMS trainer";
+    $("btnTrainer").textContent = "Reconnect";
+    if (ride && ride.running) pushTarget(true);
+  } catch (e) {
+    setDot("dTrainer", trainer ? "on" : "");
+    if (e.name !== "NotFoundError") msg("Trainer: " + e.message, true);
+  }
+}
+async function onTrainerLost(t) {
+  if (trainer !== t) return;
+  setDot("dTrainer", "wait"); $("nTrainer").textContent = "connection lost, retrying…";
+  live.power = live.cadence = null; render();
+  for (let i = 0; i < 10 && trainer === t; i++) {
+    await new Promise(r => setTimeout(r, 1500 + i * 1000));
+    try { await t.connect(); setDot("dTrainer", "on"); $("nTrainer").textContent = t.device.name; if (ride && ride.running) pushTarget(true); return; }
+    catch { /* keep trying */ }
+  }
+  setDot("dTrainer", ""); $("nTrainer").textContent = "lost, tap Reconnect";
+}
+
+// ---------- Heart rate ----------
+async function connectHr() {
+  try {
+    msg("");
+    if (DEMO) {
+      hrDev = { name: "Demo HR" };
+      setInterval(() => { const tg = trainer?.lastTarget ?? 100; live.hr = Math.round(70 + tg * .3 + Math.random() * 3); live.hrAt = Date.now(); render(); }, 1000);
+    } else {
+      if (!navigator.bluetooth) throw new Error("This browser has no Bluetooth. Open the page in the Bluefy app.");
+      const device = await navigator.bluetooth.requestDevice({ filters: [{ services: [HR_SERVICE] }] });
+      const start = async () => {
+        const server = await device.gatt.connect();
+        const ch = await (await server.getPrimaryService(HR_SERVICE)).getCharacteristic(HR_MEASUREMENT);
+        ch.addEventListener("characteristicvaluechanged", e => {
+          const dv = e.target.value, f = dv.getUint8(0);
+          live.hr = (f & 1) ? dv.getUint16(1, true) : dv.getUint8(1); live.hrAt = Date.now(); render();
+        });
+        await ch.startNotifications();
+      };
+      setDot("dHr", "wait");
+      await start();
+      hrDev = device;
+      device.addEventListener("gattserverdisconnected", async () => {
+        setDot("dHr", "wait"); $("nHr").textContent = "connection lost, retrying…";
+        for (let i = 0; i < 10; i++) {
+          await new Promise(r => setTimeout(r, 1500 + i * 1000));
+          try { await start(); setDot("dHr", "on"); $("nHr").textContent = device.name; return; } catch {}
+        }
+        setDot("dHr", ""); $("nHr").textContent = "lost, tap Reconnect";
+      });
+    }
+    setDot("dHr", "on"); $("nHr").textContent = hrDev.name || "Heart rate strap";
+    $("btnHr").textContent = "Reconnect";
+  } catch (e) {
+    setDot("dHr", hrDev ? "on" : "");
+    if (e.name !== "NotFoundError") msg("Heart rate: " + e.message, true);
+  }
+}
+function setDot(id, state) { $(id).className = "dot" + (state ? " " + state : ""); }
+$("btnTrainer").onclick = connectTrainer;
+$("btnHr").onclick = connectHr;
+
+// ---------- Ride engine ----------
+let tick = null, wakeLock = null;
+async function keepAwake() {
+  try { if ("wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen"); } catch {}
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && ride && ride.running) keepAwake(); });
+
+function pushTarget(force) {
+  if (!ride) return;
+  const { idx, watts } = targetAt(ride.steps, ride.elapsed);
+  if (watts == null) return;
+  const w = Math.round(watts * bias);
+  ride.target = w;
+  if (trainer) trainer.setTarget(w, force);
+  if (idx !== ride.stepIdx) { ride.stepIdx = idx; beep(); }
+}
+
+$("btnStart").onclick = () => {
+  if (!ride) {
+    const steps = validate();
+    if (!steps) return;
+    if (!trainer && !confirm("No trainer connected. Start anyway?")) return;
+    ride = { steps, elapsed: 0, running: false, stepIdx: -1, samples: [], startedAt: new Date(), lastTick: 0, target: null };
+    $("btnStop").disabled = false; $("btnSkip").disabled = false;
+    $("wText").disabled = $("selWorkout").disabled = true;
+  }
+  if (ride.running) {           // pause
+    ride.running = false; clearInterval(tick); tick = null;
+    $("btnStart").textContent = "Resume"; $("btnStart").className = "ok";
+    if (trainer) trainer.setTarget(0, true).catch(() => {});
+  } else {                      // start / resume
+    ride.running = true; ride.lastTick = performance.now();
+    $("btnStart").textContent = "Pause"; $("btnStart").className = "";
+    keepAwake(); unlockAudio();
+    pushTarget(true);
+    tick = setInterval(onTick, 250);
+  }
+  render();
+};
+function onTick() {
+  const now = performance.now();
+  const dt = (now - ride.lastTick) / 1000; ride.lastTick = now;
+  const prevSec = Math.floor(ride.elapsed);
+  ride.elapsed += dt;
+  if (ride.elapsed >= totalDur(ride.steps)) { ride.elapsed = totalDur(ride.steps); finish(true); return; }
+  if (Math.floor(ride.elapsed) !== prevSec) {
+    pushTarget(false);
+    const fresh = (at) => Date.now() - at < 5000;
+    ride.samples.push({
+      t: Math.floor(ride.elapsed), time: Date.now(), target: ride.target,
+      power: fresh(live.powerAt) ? live.power : null,
+      cadence: fresh(live.cadAt) ? live.cadence : null,
+      hr: fresh(live.hrAt) ? live.hr : null,
+      speed: live.speed,
+    });
+    // countdown beeps for the last 3 seconds of a step
+    const s = ride.steps[ride.stepIdx];
+    if (s) { const left = s.start + s.dur - ride.elapsed; if (left < 3.5 && left > 0.5) beep(660, .06); }
+  }
+  render();
+}
+$("btnSkip").onclick = () => {
+  if (!ride) return;
+  const s = ride.steps[ride.stepIdx]; if (!s) return;
+  // skipping shifts the remaining plan; elapsed jumps to next step start
+  ride.elapsed = s.start + s.dur + 0.01;
+  if (ride.elapsed >= totalDur(ride.steps)) { finish(true); return; }
+  pushTarget(true); render();
+};
+$("btnStop").onclick = () => { if (ride && confirm("Finish the ride now?")) finish(false); };
+function finish(done) {
+  clearInterval(tick); tick = null;
+  ride.running = false; ride.finished = true;
+  if (trainer) trainer.setTarget(0, true).catch(() => {});
+  try { wakeLock && wakeLock.release(); } catch {}
+  $("btnStart").textContent = "New ride"; $("btnStart").className = "ok";
+  $("btnStart").onclick = () => location.reload();
+  $("btnSkip").disabled = $("btnStop").disabled = true;
+  $("btnExportTcx").disabled = $("btnExportCsv").disabled = !ride.samples.length;
+  localStorage.setItem("erg.lastRide", JSON.stringify({ startedAt: ride.startedAt, samples: ride.samples, name: $("wName").value }));
+  msg(done ? "Workout complete. Save the TCX to upload it." : "Ride finished. Save the TCX to upload it.");
+  beep(880, .3);
+  render();
+}
+$("btnMinus").onclick = () => { bias = Math.max(.5, Math.round((bias - .05) * 100) / 100); pushTarget(true); render(); };
+$("btnPlus").onclick = () => { bias = Math.min(1.5, Math.round((bias + .05) * 100) / 100); pushTarget(true); render(); };
+
+// ---------- Sound ----------
+let actx = null;
+function unlockAudio() { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); } catch {} }
+function beep(freq = 880, len = .15) {
+  if (!actx) return;
+  try {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.frequency.value = freq; g.gain.value = .15; o.connect(g); g.connect(actx.destination);
+    o.start(); o.stop(actx.currentTime + len);
+  } catch {}
+}
+
+// ---------- Render ----------
+function render() {
+  const stale = at => Date.now() - at > 5000;
+  $("vPower").textContent = live.power == null || stale(live.powerAt) ? "--" : live.power;
+  $("vCad").textContent = live.cadence == null || stale(live.cadAt) ? "--" : Math.round(live.cadence);
+  $("vHr").textContent = live.hr == null || stale(live.hrAt) ? "--" : live.hr;
+  $("vBias").textContent = Math.round(bias * 100) + "%";
+  if (!ride) { $("vTarget").textContent = "--"; return; }
+  const T = totalDur(ride.steps);
+  $("vTarget").textContent = ride.target ?? "--";
+  $("vElapsed").textContent = fmt(ride.elapsed);
+  $("vTotalLeft").textContent = fmt(T - ride.elapsed);
+  const s = ride.steps[ride.stepIdx];
+  if (s && !ride.finished) {
+    $("vStepLeft").textContent = fmt(s.start + s.dur - ride.elapsed);
+    const n = ride.steps[ride.stepIdx + 1];
+    const pw = st => st.from === st.to ? `${Math.round(st.from * bias)} W` : `${Math.round(st.from * bias)}→${Math.round(st.to * bias)} W`;
+    $("stepInfo").innerHTML = `Step ${ride.stepIdx + 1}/${ride.steps.length}${s.label ? " · " + s.label : ""}` +
+      (n ? ` · next: <b>${pw(n)}</b> for ${fmt(n.dur)}` : " · last step");
+  } else {
+    $("vStepLeft").textContent = "--:--"; $("stepInfo").textContent = "";
+  }
+  if (!render.last || performance.now() - render.last > 1000) { render.last = performance.now(); drawProfile(ride.steps, ride.elapsed); }
+}
+
+// ---------- Export ----------
+function download(name, text, type) {
+  const blob = new Blob([text], { type });
+  const file = new File([blob], name, { type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], title: name }).catch(() => {});
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+}
+function stamp(d) { return new Date(d).toISOString().replace(/\.\d+Z$/, "Z"); }
+function fileBase() { return "ride-" + stamp(ride.startedAt).slice(0, 16).replace(/[:T]/g, "-"); }
+
+$("btnExportCsv").onclick = () => {
+  const rows = ["seconds,time,target_w,power_w,cadence_rpm,heart_rate_bpm"];
+  ride.samples.forEach(s => rows.push([s.t, stamp(s.time), s.target ?? "", s.power ?? "", s.cadence ?? "", s.hr ?? ""].join(",")));
+  download(fileBase() + ".csv", rows.join("\n"), "text/csv");
+};
+$("btnExportTcx").onclick = () => {
+  const S = ride.samples;
+  const secs = S.length;
+  let dist = 0;
+  const pts = S.map(s => {
+    dist += (s.speed || 0) / 3.6;
+    return `<Trackpoint><Time>${stamp(s.time)}</Time><DistanceMeters>${dist.toFixed(1)}</DistanceMeters>` +
+      (s.hr ? `<HeartRateBpm><Value>${s.hr}</Value></HeartRateBpm>` : "") +
+      (s.cadence != null ? `<Cadence>${Math.round(s.cadence)}</Cadence>` : "") +
+      `<Extensions><ns3:TPX><ns3:Watts>${s.power ?? 0}</ns3:Watts></ns3:TPX></Extensions></Trackpoint>`;
+  }).join("\n");
+  const hrs = S.filter(s => s.hr).map(s => s.hr);
+  const avgHr = hrs.length ? Math.round(hrs.reduce((a, b) => a + b, 0) / hrs.length) : null;
+  const maxHr = hrs.length ? Math.max(...hrs) : null;
+  const kj = S.reduce((a, s) => a + (s.power || 0), 0) / 1000;
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2" xmlns:ns3="http://www.garmin.com/xmlschemas/ActivityExtension/v2">
+<Activities><Activity Sport="Biking"><Id>${stamp(S[0].time)}</Id>
+<Lap StartTime="${stamp(S[0].time)}"><TotalTimeSeconds>${secs}</TotalTimeSeconds><DistanceMeters>${dist.toFixed(1)}</DistanceMeters><Calories>${Math.round(kj)}</Calories>
+${avgHr ? `<AverageHeartRateBpm><Value>${avgHr}</Value></AverageHeartRateBpm><MaximumHeartRateBpm><Value>${maxHr}</Value></MaximumHeartRateBpm>` : ""}
+<Intensity>Active</Intensity><TriggerMethod>Manual</TriggerMethod>
+<Track>
+${pts}
+</Track></Lap>
+<Notes>${($("wName").value || "ERG workout").replace(/[<&>]/g, "")}</Notes>
+</Activity></Activities></TrainingCenterDatabase>`;
+  download(fileBase() + ".tcx", xml, "application/vnd.garmin.tcx+xml");
+};
+
+// ---------- Init ----------
+refreshSelect(localStorage.getItem("erg.last"));
+render();
+if (DEMO) msg("Demo mode: devices are simulated.");
+else if (!navigator.bluetooth) msg("No Bluetooth in this browser. On iPhone, open this page in the Bluefy app.", true);
+</script>
+</body>
+</html>
