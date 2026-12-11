@@ -65,7 +65,7 @@
 </head>
 <body>
 
-<h1>ERG Rider <small id="ver">v1.3</small></h1>
+<h1>ERG Rider <small id="ver">v1.4</small></h1>
 
 <!-- Devices -->
 <div class="panel">
@@ -192,6 +192,15 @@ const DATA_LABELS = { speed: "Speed (km/h)", avgSpeed: "Avg speed (km/h)", caden
   maxTorque: "Max torque (Nm)", minTorque: "Min torque (Nm)", topDeadSpot: "Top dead spot (°)", bottomDeadSpot: "Bottom dead spot (°)", energyKJ: "Energy (kJ)",
   maker: "Maker", model: "Model", serial: "Serial", hardware: "Hardware", firmware: "Firmware", software: "Software", reports: "Reports", accepts: "Accepts",
   powerRange: "Power range", resistanceRange: "Resistance range", battery: "Battery" };
+function errText(e) { return (e && (e.message || e.name)) || String(e); }
+// Runs an optional Bluetooth step with a time limit; failures are only noted in Trainer details.
+async function opt(name, fn, ms = 5000) {
+  let timer;
+  try {
+    await Promise.race([fn(), new Promise((_, rej) => timer = setTimeout(() => rej(new Error("timed out")), ms))]);
+  } catch (e) { diag.notes.push(name + ": " + errText(e)); }
+  finally { clearTimeout(timer); }
+}
 function setData(group, obj) { const now = Date.now(); for (const [k, v] of Object.entries(obj)) if (v != null) trainerData[group + "|" + k] = { v, at: now }; }
 const hex = dv => Array.from(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength)).map(b => b.toString(16).padStart(2, "0")).join(" ");
 
@@ -447,11 +456,12 @@ function parseIndoorBikeData(dv) {
 class FtmsTrainer {
   constructor(device) { this.device = device; this.queue = Promise.resolve(); this.pending = null; this.lastTarget = null; }
   async connect() {
-    const server = await this.device.gatt.connect();
-    const svc = await server.getPrimaryService(FTMS_SERVICE);
-    this.cp = await svc.getCharacteristic(FTMS_CONTROL_POINT);
-    const data = await svc.getCharacteristic(INDOOR_BIKE_DATA);
-    await this.cp.startNotifications();
+    const step = async (name, fn) => { try { return await fn(); } catch (e) { throw new Error(`${name} failed: ${errText(e)}`); } };
+    const server = await step("Bluetooth connect", () => this.device.gatt.connect());
+    const svc = await step("Finding the trainer service", () => server.getPrimaryService(FTMS_SERVICE));
+    this.cp = await step("Opening control", () => svc.getCharacteristic(FTMS_CONTROL_POINT));
+    const data = await step("Opening data", () => svc.getCharacteristic(INDOOR_BIKE_DATA));
+    await step("Subscribing to control", () => this.cp.startNotifications());
     this.cp.addEventListener("characteristicvaluechanged", e => this.onCpResponse(e.target.value));
     data.addEventListener("characteristicvaluechanged", e => {
       const d = parseIndoorBikeData(e.target.value), now = Date.now();
@@ -463,22 +473,26 @@ class FtmsTrainer {
       if (d.hr && !hrDev) { live.hr = d.hr; live.hrAt = now; }
       render();
     });
-    await data.startNotifications();
-    try {
+    await step("Subscribing to data", () => data.startNotifications());
+    await step("Taking control", () => this.write([0x00]));   // Request control
+    await this.write([0x07]).catch(() => {}); // Start or resume (some trainers reject; harmless)
+    if (this.lastTarget != null) await this.setTarget(this.lastTarget, true);
+    // Everything below is optional extra data: it runs in the background and can never block connecting.
+    this.optional(server, svc).catch(e => diag.notes.push("extras stopped: " + errText(e)));
+  }
+  async optional(server, svc) {
+    await opt("status", async () => {
       const st = await svc.getCharacteristic(FTMS_STATUS);
       st.addEventListener("characteristicvaluechanged", e => { const v = e.target.value; setData("FTMS", { status: (FTMS_STATUS_NAMES[v.getUint8(0)] || "code " + v.getUint8(0)) + (v.byteLength > 1 ? " " + hex(new DataView(v.buffer, v.byteOffset + 1)) : "") }); });
       await st.startNotifications();
-    } catch { /* optional */ }
-    try {
-      const ts = await svc.getCharacteristic(0x2AD3); // training status
-      ts.addEventListener("characteristicvaluechanged", e => setData("FTMS", { trainingStatus: e.target.value.getUint8(1) }));
+    });
+    await opt("training status", async () => {
+      const ts = await svc.getCharacteristic(0x2AD3);
+      ts.addEventListener("characteristicvaluechanged", e => setData("FTMS", { trainingStatus: e.target.value.getUint8(e.target.value.byteLength > 1 ? 1 : 0) }));
       await ts.startNotifications();
-    } catch {}
-    await this.readInfo(server, svc);
-    await this.extraServices(server);
-    await this.write([0x00]);          // Request control
-    await this.write([0x07]).catch(() => {}); // Start or resume (some trainers reject; harmless)
-    if (this.lastTarget != null) await this.setTarget(this.lastTarget, true);
+    });
+    if (!this.infoRead) { await opt("device info", () => this.readInfo(server, svc), 15000); this.infoRead = true; }
+    await opt("extra channels", () => this.extraServices(server), 15000);
   }
   // One-off facts: maker, model, firmware, supported features and power range.
   async readInfo(server, svc) {
@@ -508,7 +522,7 @@ class FtmsTrainer {
   }
   // Some trainers send cadence/speed only on the Cycling Power or Speed & Cadence services.
   async extraServices(server) {
-    try { diag.services = (await server.getPrimaryServices()).map(s => s.uuid.slice(4, 8)); } catch { diag.services = ["(could not list)"]; }
+    await opt("service list", async () => { diag.services = (await server.getPrimaryServices()).map(s => s.uuid.slice(4, 8)); });
     const wheel = new RevCounter(2048, 2 ** 32), crank = new RevCounter(1024, 65536);
     const wheelCsc = new RevCounter(1024, 2 ** 32), crankCsc = new RevCounter(1024, 65536);
     const useCad = rpm => { if (rpm == null) return; if (!this.ftmsCad || Date.now() - live.cadAt > 3000) { live.cadence = rpm; live.cadAt = Date.now(); } };
@@ -608,7 +622,14 @@ async function connectTrainer() {
     if (DEMO) t = new DemoTrainer();
     else {
       if (!navigator.bluetooth) throw new Error("This browser has no Bluetooth. Open the page in the Bluefy app.");
-      const device = await navigator.bluetooth.requestDevice({ filters: [{ services: [FTMS_SERVICE] }], optionalServices: [CP_SERVICE, CSC_SERVICE, 0x180A, 0x180F] });
+      let device;
+      try {
+        device = await navigator.bluetooth.requestDevice({ filters: [{ services: [FTMS_SERVICE] }], optionalServices: [CP_SERVICE, CSC_SERVICE, 0x180A] });
+      } catch (e) {
+        if (e && e.name === "NotFoundError") throw e; // user cancelled
+        diag.notes.push("picker with extras failed: " + errText(e));
+        device = await navigator.bluetooth.requestDevice({ filters: [{ services: [FTMS_SERVICE] }] });
+      }
       t = new FtmsTrainer(device);
       device.addEventListener("gattserverdisconnected", () => onTrainerLost(t));
     }
@@ -620,7 +641,7 @@ async function connectTrainer() {
     if (ride && ride.running) pushTarget(true);
   } catch (e) {
     setDot("dTrainer", trainer ? "on" : "");
-    if (e.name !== "NotFoundError") msg("Trainer: " + e.message, true);
+    if (!e || e.name !== "NotFoundError") msg("Trainer: " + errText(e), true);
   }
 }
 async function onTrainerLost(t) {
@@ -670,7 +691,7 @@ async function connectHr() {
     $("btnHr").textContent = "Reconnect";
   } catch (e) {
     setDot("dHr", hrDev ? "on" : "");
-    if (e.name !== "NotFoundError") msg("Heart rate: " + e.message, true);
+    if (!e || e.name !== "NotFoundError") msg("Heart rate: " + errText(e), true);
   }
 }
 function setDot(id, state) { $(id).className = "dot" + (state ? " " + state : ""); }
