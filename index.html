@@ -55,11 +55,17 @@
   .help code { color: var(--text); }
   .hidden { display: none !important; }
   .adj button { padding: 10px 0; }
+  #lapTable td, #lapTable th { padding: 3px 4px; text-align: right; border-bottom: 1px solid var(--line); }
+  #lapTable th { color: var(--muted); font-weight: 500; font-size: 11px; text-transform: uppercase; }
+  #lapTable td:first-child, #lapTable th:first-child { text-align: left; }
+  .good { color: var(--ok); } .near { color: var(--warn); } .off { color: var(--bad); }
+  #allData td { padding: 2px 4px; border-bottom: 1px solid var(--line); font-size: 13px; }
+  #allData td:last-child { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
 
-<h1>ERG Rider <small id="ver">v1.2</small></h1>
+<h1>ERG Rider <small id="ver">v1.3</small></h1>
 
 <!-- Devices -->
 <div class="panel">
@@ -78,15 +84,20 @@
 <div class="grid">
   <div class="tile big" id="tTarget"><div class="lbl">Target</div><div class="val"><span id="vTarget">--</span><small> W</small></div></div>
   <div class="tile"><div class="lbl">Power</div><div class="val"><span id="vPower">--</span><small> W</small></div></div>
+  <div class="tile"><div class="lbl">Interval avg</div><div class="val"><span id="vIntAvg">--</span><small> W</small></div><div class="lbl" id="vIntPct">&nbsp;</div></div>
   <div class="tile" id="tHr"><div class="lbl">Heart rate</div><div class="val"><span id="vHr">--</span><small> bpm</small></div></div>
   <div class="tile"><div class="lbl">Cadence</div><div class="val"><span id="vCad">--</span><small> rpm</small></div></div>
   <div class="tile"><div class="lbl" id="lSpeed">Speed</div><div class="val"><span id="vSpeed">--</span><small> km/h</small></div><div class="lbl"><span id="vDist">0.0</span> km</div></div>
-  <div class="tile big"><div class="lbl">Step left</div><div class="val" id="vStepLeft">--:--</div></div>
+  <div class="tile"><div class="lbl">Step left</div><div class="val" id="vStepLeft">--:--</div></div>
   <div class="tile"><div class="lbl">Elapsed</div><div class="val" id="vElapsed">0:00</div></div>
   <div class="tile"><div class="lbl">Total left</div><div class="val" id="vTotalLeft">--:--</div></div>
 </div>
 <div class="stepinfo" id="stepInfo"></div>
 <div class="panel" style="padding:6px"><canvas id="profile"></canvas></div>
+<div class="panel hidden" id="lapPanel">
+  <div style="font-weight:600; margin-bottom:4px">Intervals</div>
+  <table id="lapTable" style="width:100%; font-size:13px; border-collapse:collapse; font-variant-numeric:tabular-nums"></table>
+</div>
 
 <!-- Controls -->
 <div class="panel">
@@ -132,6 +143,7 @@
       <code>5m 120-200</code> ramp from 120 to 200 W<br>
       <code>20m 90%</code> 90% of your FTP<br>
       <code>5x 1m 300, 2m 150</code> repeat 5 times<br>
+      <code>10x 1m 200+10</code> repeat, adding 10 W each time<br>
       Lines starting with <code>#</code> are comments.
     </div>
   </details>
@@ -139,7 +151,8 @@
 
 <details class="panel">
   <summary>Trainer details</summary>
-  <div class="help">What the trainer is sending. If a reading is missing, take a screenshot of this while pedalling.</div>
+  <div class="help">Everything the trainer reports, live. If a reading is missing, take a screenshot of this while pedalling.</div>
+  <table id="allData" style="width:100%; border-collapse:collapse; margin-top:6px; color:var(--muted)"></table>
   <pre id="diag" style="white-space:pre-wrap; word-break:break-all; font-size:12px; color:var(--muted); margin:6px 0 0"></pre>
 </details>
 
@@ -170,6 +183,16 @@ const CP_SERVICE = 0x1818, CP_MEASUREMENT = 0x2A63;   // Cycling Power
 const CSC_SERVICE = 0x1816, CSC_MEASUREMENT = 0x2A5B; // Cycling Speed & Cadence
 const WHEEL_M = 2.105; // 700x25c wheel circumference
 const diag = { services: [], ibd: "", cps: "", csc: "", notes: [] };
+const trainerData = {}; // "group|key" -> { v, at }
+const FTMS_STATUS_NAMES = { 1: "reset", 2: "stopped/paused", 3: "stopped (safety)", 4: "started/resumed", 5: "target speed changed", 6: "target incline changed", 7: "target resistance changed", 8: "target power changed", 18: "simulation parameters changed", 19: "wheel size changed", 20: "spin down status", 21: "target cadence changed", 255: "control lost" };
+const DATA_LABELS = { speed: "Speed (km/h)", avgSpeed: "Avg speed (km/h)", cadence: "Cadence (rpm)", avgCadence: "Avg cadence (rpm)", distance: "Distance (m)",
+  resistance: "Resistance level", power: "Power (W)", avgPower: "Avg power (W)", energyKcal: "Energy (kcal)", energyPerHour: "Energy (kcal/h)", energyPerMin: "Energy (kcal/min)",
+  hr: "Heart rate (bpm)", met: "MET", elapsed: "Elapsed (s)", remaining: "Remaining (s)", status: "Status", trainingStatus: "Training status",
+  balance: "L/R balance", torque: "Torque (Nm)", wheelRevs: "Wheel revolutions", crankRevs: "Crank revolutions", maxForce: "Max force (N)", minForce: "Min force (N)",
+  maxTorque: "Max torque (Nm)", minTorque: "Min torque (Nm)", topDeadSpot: "Top dead spot (°)", bottomDeadSpot: "Bottom dead spot (°)", energyKJ: "Energy (kJ)",
+  maker: "Maker", model: "Model", serial: "Serial", hardware: "Hardware", firmware: "Firmware", software: "Software", reports: "Reports", accepts: "Accepts",
+  powerRange: "Power range", resistanceRange: "Resistance range", battery: "Battery" };
+function setData(group, obj) { const now = Date.now(); for (const [k, v] of Object.entries(obj)) if (v != null) trainerData[group + "|" + k] = { v, at: now }; }
 const hex = dv => Array.from(new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength)).map(b => b.toString(16).padStart(2, "0")).join(" ");
 
 // Turns cumulative revolution counters (wheel or crank) into revolutions per second.
@@ -247,12 +270,15 @@ function parsePower(t, ftp) {
   const v = one(t);
   return v === null ? null : [v, v];
 }
-function parseStep(s, ftp) {
+function parseStep(s, ftp, k = 0) {
   const parts = s.trim().split(/\s+/);
   if (parts.length !== 2) throw new Error(`"${s.trim()}": expected "duration power", e.g. "10m 150"`);
   const d = parseDuration(parts[0]);
   if (!d || d <= 0) throw new Error(`"${parts[0]}" is not a duration (try 10m, 30s or 1:30)`);
-  const p = parsePower(parts[1], ftp);
+  // "120+20" inside a repeat: 120 W on the first rep, +20 W on each next rep
+  const inc = parts[1].toLowerCase().replace(/w/g, "").match(/^([\d.]+%?)\+([\d.]+%?)$/);
+  const p = inc ? (() => { const a = parsePower(inc[1], ftp), b = parsePower(inc[2], ftp); return a && b ? [a[0] + b[0] * k, a[0] + b[0] * k] : null; })()
+                : parsePower(parts[1], ftp);
   if (!p) throw new Error(`"${parts[1]}" is not a power (try 150, 150w, 90% or 120-200)`);
   if (p[0] > 1500 || p[1] > 1500) throw new Error(`${parts[1]}: power above 1500 W`);
   return { dur: d, from: p[0], to: p[1] };
@@ -265,8 +291,8 @@ function parseWorkout(text, ftp) {
     try {
       const rep = line.match(/^(\d+)\s*x\s*\(?(.+?)\)?$/i);
       if (rep) {
-        const inner = rep[2].split(/[,;/]/).map(x => parseStep(x, ftp));
-        for (let k = 0; k < +rep[1]; k++) inner.forEach((st, j) => steps.push({ ...st, label: `Rep ${k + 1}/${rep[1]}` }));
+        const parts = rep[2].split(/[,;/]/);
+        for (let k = 0; k < +rep[1]; k++) parts.forEach(x => steps.push({ ...parseStep(x, ftp, k), label: `Rep ${k + 1}/${rep[1]}` }));
       } else {
         steps.push(parseStep(line, ftp));
       }
@@ -295,10 +321,28 @@ const DEFAULT_WORKOUTS = {
   "4 x 4 min VO2": "10m 120-180\n4x 4m 300, 3m 140\n8m 120",
   "Sweet spot 3 x 10": "10m 150\n3x 10m 90%, 3m 55%\n5m 120",
   "30/30 intervals": "10m 150\n15x 30s 350, 30s 120\n5m 120\n15x 30s 350, 30s 120\n10m 120",
+  "FTP ramp test": "#!ramptest\n# Ride until you can no longer hold the power. The app stops by itself\n# (or tap Finish) and calculates FTP = 75% of your best 1-minute power.\n5m 100\n40x 1m 120+20",
+  "Endurance 60 min": "# Zone 2 base ride\n10m 50%-65%\n45m 68%\n5m 50%",
+  "Recovery spin 30 min": "30m 50%",
+  "Tempo 3 x 15 min": "10m 50%-75%\n3x 15m 82%, 5m 55%\n5m 50%",
+  "Threshold 2 x 20 min": "10m 50%-75%\n3m 100%\n5m 55%\n2x 20m 95%, 5m 55%\n5m 50%",
+  "Over-unders 3 x 9 min": "# 2 min just below FTP, 1 min just above, three times per set\n10m 50%-75%\n3x 2m 95%, 1m 106%, 2m 95%, 1m 106%, 2m 95%, 1m 106%, 5m 55%\n5m 50%",
+  "VO2 max 5 x 4 min": "10m 50%-75%\n2m 100%\n3m 55%\n5x 4m 112%, 4m 50%\n6m 50%",
+  "40/20 intervals": "10m 50%-75%\n12x 40s 120%, 20s 50%\n6m 50%\n12x 40s 120%, 20s 50%\n8m 50%",
+  "Tabata 2 x 8": "# 20 s very hard, 10 s easy\n10m 50%-75%\n8x 20s 150%, 10s 40%\n5m 50%\n8x 20s 150%, 10s 40%\n8m 50%",
+  "Pyramid": "10m 50%-75%\n2m 90%\n2m 55%\n3m 95%\n3m 55%\n4m 100%\n4m 55%\n3m 105%\n3m 55%\n2m 110%\n2m 55%\n8m 50%",
 };
 function loadLib() {
-  try { return JSON.parse(localStorage.getItem("erg.workouts")) || { ...DEFAULT_WORKOUTS }; }
-  catch { return { ...DEFAULT_WORKOUTS }; }
+  let l;
+  try { l = JSON.parse(localStorage.getItem("erg.workouts")); } catch {}
+  if (!l) l = {};
+  // add built-in workouts that this phone has never seen (deleted ones stay deleted)
+  let seen; try { seen = JSON.parse(localStorage.getItem("erg.defaultsSeen")); } catch {}
+  if (!seen) seen = Object.keys(l).length ? Object.keys(DEFAULT_WORKOUTS).filter(n => l[n] !== undefined) : [];
+  for (const n of Object.keys(DEFAULT_WORKOUTS)) if (!seen.includes(n)) { if (l[n] === undefined) l[n] = DEFAULT_WORKOUTS[n]; seen.push(n); }
+  localStorage.setItem("erg.defaultsSeen", JSON.stringify(seen));
+  localStorage.setItem("erg.workouts", JSON.stringify(l));
+  return l;
 }
 function saveLib(lib) { localStorage.setItem("erg.workouts", JSON.stringify(lib)); }
 let lib = loadLib();
@@ -385,15 +429,18 @@ function parseIndoorBikeData(dv) {
   const flags = dv.getUint16(o, true); o += 2;
   const out = {};
   if (!(flags & 0x0001)) { out.speed = dv.getUint16(o, true) / 100; o += 2; } // km/h
-  if (flags & 0x0002) o += 2;                                                     // avg speed
+  if (flags & 0x0002) { out.avgSpeed = dv.getUint16(o, true) / 100; o += 2; }
   if (flags & 0x0004) { out.cadence = dv.getUint16(o, true) / 2; o += 2; }       // rpm
-  if (flags & 0x0008) o += 2;                                                     // avg cadence
-  if (flags & 0x0010) o += 3;                                                     // total distance
-  if (flags & 0x0020) o += 2;                                                     // resistance level
+  if (flags & 0x0008) { out.avgCadence = dv.getUint16(o, true) / 2; o += 2; }
+  if (flags & 0x0010) { out.distance = dv.getUint16(o, true) + dv.getUint8(o + 2) * 65536; o += 3; } // m
+  if (flags & 0x0020) { out.resistance = dv.getInt16(o, true); o += 2; }
   if (flags & 0x0040) { out.power = dv.getInt16(o, true); o += 2; }              // W
-  if (flags & 0x0080) o += 2;                                                     // avg power
-  if (flags & 0x0100) o += 5;                                                     // energy
+  if (flags & 0x0080) { out.avgPower = dv.getInt16(o, true); o += 2; }
+  if (flags & 0x0100) { out.energyKcal = dv.getUint16(o, true); out.energyPerHour = dv.getUint16(o + 2, true); out.energyPerMin = dv.getUint8(o + 4); o += 5; }
   if (flags & 0x0200) { out.hr = dv.getUint8(o); o += 1; }
+  if (flags & 0x0400) { out.met = dv.getUint8(o) / 10; o += 1; }
+  if (flags & 0x0800) { out.elapsed = dv.getUint16(o, true); o += 2; }
+  if (flags & 0x1000) { out.remaining = dv.getUint16(o, true); o += 2; }
   return out;
 }
 
@@ -409,6 +456,7 @@ class FtmsTrainer {
     data.addEventListener("characteristicvaluechanged", e => {
       const d = parseIndoorBikeData(e.target.value), now = Date.now();
       diag.ibd = "flags 0x" + e.target.value.getUint16(0, true).toString(16).padStart(4, "0") + " · " + hex(e.target.value) + " → " + JSON.stringify(d);
+      setData("FTMS", d);
       if (d.power != null) { live.power = d.power; live.powerAt = now; }
       if (d.cadence != null) { this.ftmsCad = true; live.cadence = d.cadence; live.cadAt = now; }
       if (d.speed != null && (d.speed > 0 || !this.altSpeed)) { this.ftmsSpeed = true; live.speed = d.speed; live.speedAt = now; }
@@ -418,12 +466,45 @@ class FtmsTrainer {
     await data.startNotifications();
     try {
       const st = await svc.getCharacteristic(FTMS_STATUS);
+      st.addEventListener("characteristicvaluechanged", e => { const v = e.target.value; setData("FTMS", { status: (FTMS_STATUS_NAMES[v.getUint8(0)] || "code " + v.getUint8(0)) + (v.byteLength > 1 ? " " + hex(new DataView(v.buffer, v.byteOffset + 1)) : "") }); });
       await st.startNotifications();
     } catch { /* optional */ }
+    try {
+      const ts = await svc.getCharacteristic(0x2AD3); // training status
+      ts.addEventListener("characteristicvaluechanged", e => setData("FTMS", { trainingStatus: e.target.value.getUint8(1) }));
+      await ts.startNotifications();
+    } catch {}
+    await this.readInfo(server, svc);
     await this.extraServices(server);
     await this.write([0x00]);          // Request control
     await this.write([0x07]).catch(() => {}); // Start or resume (some trainers reject; harmless)
     if (this.lastTarget != null) await this.setTarget(this.lastTarget, true);
+  }
+  // One-off facts: maker, model, firmware, supported features and power range.
+  async readInfo(server, svc) {
+    const dec = new TextDecoder();
+    try {
+      const di = await server.getPrimaryService(0x180A);
+      const names = { 0x2A29: "maker", 0x2A24: "model", 0x2A25: "serial", 0x2A27: "hardware", 0x2A26: "firmware", 0x2A28: "software" };
+      for (const [u, n] of Object.entries(names)) {
+        try { setData("Device", { [n]: dec.decode(await (await di.getCharacteristic(+u)).readValue()).replace(/\0/g, "") }); } catch {}
+      }
+    } catch { diag.notes.push("device info: not offered"); }
+    try {
+      const v = await (await svc.getCharacteristic(0x2ACC)).readValue();
+      const f = v.getUint32(0, true), t = v.getUint32(4, true);
+      const fNames = ["avg speed", "cadence", "total distance", "inclination", "elevation", "pace", "step count", "resistance level", "stride count", "expended energy", "heart rate", "MET", "elapsed time", "remaining time", "power", "force on belt/power output", "user data retention"];
+      const tNames = ["speed target", "inclination target", "resistance target", "power target", "heart rate target", "energy target", "step target", "stride target", "distance target", "time target", "2 HR zone time", "3 HR zone time", "5 HR zone time", "indoor bike simulation", "wheel circumference", "spin down", "cadence target"];
+      setData("Device", { reports: fNames.filter((_, i) => f & (1 << i)).join(", ") || "-", accepts: tNames.filter((_, i) => t & (1 << i)).join(", ") || "-" });
+    } catch {}
+    try {
+      const v = await (await svc.getCharacteristic(0x2AD8)).readValue();
+      setData("Device", { powerRange: `${v.getInt16(0, true)}–${v.getInt16(2, true)} W, step ${v.getUint16(4, true)} W` });
+    } catch {}
+    try {
+      const v = await (await svc.getCharacteristic(0x2AD6)).readValue();
+      setData("Device", { resistanceRange: `${v.getInt16(0, true) / 10}–${v.getInt16(2, true) / 10}` });
+    } catch {}
   }
   // Some trainers send cadence/speed only on the Cycling Power or Speed & Cadence services.
   async extraServices(server) {
@@ -437,10 +518,20 @@ class FtmsTrainer {
       const ch = await (await server.getPrimaryService(CP_SERVICE)).getCharacteristic(CP_MEASUREMENT);
       ch.addEventListener("characteristicvaluechanged", e => {
         const dv = e.target.value; diag.cps = hex(dv);
-        const f = dv.getUint16(0, true); let o = 4;
-        if (f & 0x01) o += 1; if (f & 0x04) o += 2;
-        if (f & 0x10) { useSpeed(wheel.update(dv.getUint32(o, true), dv.getUint16(o + 4, true)) * WHEEL_M * 3.6); o += 6; }
-        if (f & 0x20) { const r = crank.update(dv.getUint16(o, true), dv.getUint16(o + 2, true)); useCad(r == null ? null : r * 60); o += 4; }
+        const f = dv.getUint16(0, true); let o = 4; const c = { power: dv.getInt16(2, true) };
+        if (f & 0x01) { c.balance = dv.getUint8(o) / 2 + "%" + (f & 0x02 ? " left" : ""); o += 1; }
+        if (f & 0x04) { c.torque = dv.getUint16(o, true) / 32; o += 2; }
+        if (f & 0x10) { const r = wheel.update(dv.getUint32(o, true), dv.getUint16(o + 4, true)); c.wheelRevs = dv.getUint32(o, true); if (r != null) { c.speed = +(r * WHEEL_M * 3.6).toFixed(1); useSpeed(c.speed); } o += 6; }
+        if (f & 0x20) { const r = crank.update(dv.getUint16(o, true), dv.getUint16(o + 2, true)); c.crankRevs = dv.getUint16(o, true); if (r != null) { c.cadence = Math.round(r * 60); useCad(c.cadence); } o += 4; }
+        try {
+          if (f & 0x40) { c.maxForce = dv.getInt16(o, true); c.minForce = dv.getInt16(o + 2, true); o += 4; }
+          if (f & 0x80) { c.maxTorque = dv.getInt16(o, true) / 32; c.minTorque = dv.getInt16(o + 2, true) / 32; o += 4; }
+          if (f & 0x100) o += 3;
+          if (f & 0x200) { c.topDeadSpot = dv.getUint16(o, true); o += 2; }
+          if (f & 0x400) { c.bottomDeadSpot = dv.getUint16(o, true); o += 2; }
+          if (f & 0x800) { c.energyKJ = dv.getUint16(o, true); o += 2; }
+        } catch {}
+        setData("Cycling power", c);
         if (!(f & 0x10) && !(f & 0x20)) diag.cps += " (no speed/cadence in it)";
         render();
       });
@@ -450,13 +541,18 @@ class FtmsTrainer {
       const ch = await (await server.getPrimaryService(CSC_SERVICE)).getCharacteristic(CSC_MEASUREMENT);
       ch.addEventListener("characteristicvaluechanged", e => {
         const dv = e.target.value; diag.csc = hex(dv);
-        const f = dv.getUint8(0); let o = 1;
-        if (f & 0x01) { const r = wheelCsc.update(dv.getUint32(o, true), dv.getUint16(o + 4, true)); useSpeed(r == null ? null : r * WHEEL_M * 3.6); o += 6; }
-        if (f & 0x02) { const r = crankCsc.update(dv.getUint16(o, true), dv.getUint16(o + 2, true)); useCad(r == null ? null : r * 60); }
+        const f = dv.getUint8(0); let o = 1; const c = {};
+        if (f & 0x01) { const r = wheelCsc.update(dv.getUint32(o, true), dv.getUint16(o + 4, true)); if (r != null) { c.speed = +(r * WHEEL_M * 3.6).toFixed(1); useSpeed(c.speed); } o += 6; }
+        if (f & 0x02) { const r = crankCsc.update(dv.getUint16(o, true), dv.getUint16(o + 2, true)); if (r != null) { c.cadence = Math.round(r * 60); useCad(c.cadence); } }
+        setData("Speed/cadence", c);
         render();
       });
       await ch.startNotifications(); diag.notes.push("speed/cadence: subscribed");
     } catch (e) { diag.notes.push("speed/cadence: " + e.message); }
+    try {
+      const b = await (await server.getPrimaryService(0x180F)).getCharacteristic(0x2A19);
+      setData("Device", { battery: (await b.readValue()).getUint8(0) + "%" });
+    } catch {}
   }
   onCpResponse(dv) {
     if (dv.getUint8(0) !== 0x80 || !this.pending) return;
@@ -512,7 +608,7 @@ async function connectTrainer() {
     if (DEMO) t = new DemoTrainer();
     else {
       if (!navigator.bluetooth) throw new Error("This browser has no Bluetooth. Open the page in the Bluefy app.");
-      const device = await navigator.bluetooth.requestDevice({ filters: [{ services: [FTMS_SERVICE] }], optionalServices: [CP_SERVICE, CSC_SERVICE, 0x180A] });
+      const device = await navigator.bluetooth.requestDevice({ filters: [{ services: [FTMS_SERVICE] }], optionalServices: [CP_SERVICE, CSC_SERVICE, 0x180A, 0x180F] });
       t = new FtmsTrainer(device);
       device.addEventListener("gattserverdisconnected", () => onTrainerLost(t));
     }
@@ -588,6 +684,68 @@ async function keepAwake() {
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && ride && ride.running) keepAwake(); });
 
+// Running stats for the current step; closed into ride.laps when the step changes.
+function trackInterval(p, h) {
+  if (!ride.cur || ride.cur.idx !== ride.stepIdx) {
+    closeInterval();
+    ride.cur = { idx: ride.stepIdx, n: 0, sumT: 0, sumP: 0, nP: 0, sumH: 0, nH: 0, maxH: 0 };
+  }
+  const c = ride.cur; c.n++; c.sumT += ride.target || 0;
+  if (p != null) { c.sumP += p; c.nP++; }
+  if (h) { c.sumH += h; c.nH++; c.maxH = Math.max(c.maxH, h); }
+}
+function closeInterval() {
+  const c = ride.cur; ride.cur = null;
+  if (!c || c.n < 5) return;
+  const s = ride.steps[c.idx] || {};
+  ride.laps.push({ idx: c.idx, label: s.label || "", dur: c.n, target: Math.round(c.sumT / c.n),
+    avg: c.nP ? Math.round(c.sumP / c.nP) : null, hr: c.nH ? Math.round(c.sumH / c.nH) : null, maxHr: c.maxH || null });
+  renderLaps();
+}
+function pctClass(pct) { const d = Math.abs(pct - 100); return d <= 3 ? "good" : d <= 7 ? "near" : "off"; }
+function renderLaps() {
+  if (!ride.laps.length) return;
+  $("lapPanel").classList.remove("hidden");
+  $("lapTable").innerHTML = "<tr><th>Step</th><th>Time</th><th>Target</th><th>Avg</th><th>%</th><th>HR</th></tr>" +
+    ride.laps.slice().reverse().map(l => {
+      const pct = l.avg != null && l.target ? Math.round(l.avg / l.target * 100) : null;
+      return `<tr><td>${l.idx + 1}${l.label ? " <span style='color:var(--muted)'>" + l.label.replace("Rep ", "") + "</span>" : ""}</td><td>${fmt(l.dur)}</td><td>${l.target}</td>` +
+        `<td>${l.avg ?? "--"}</td><td class="${pct != null ? pctClass(pct) : ""}">${pct ?? "--"}</td><td>${l.hr ?? "--"}</td></tr>`;
+    }).join("");
+}
+
+// ---------- FTP ramp test ----------
+function isRampTest() { return /#!ramptest/.test(ride?.text || ""); }
+function checkRampEnd() {
+  // In ERG mode you can't "fade": when you can't hold the target, power collapses. Stop after 10 s of that.
+  if (!isRampTest() || ride.stepIdx < 1 || !trainer) return false;
+  const last = ride.samples.slice(-10);
+  if (last.length < 10 || !last.every(x => x.power != null && x.target && x.power < x.target * 0.6)) return false;
+  finish(false); return true;
+}
+function bestPower(samples, secs) {
+  let best = 0, sum = 0;
+  for (let i = 0; i < samples.length; i++) {
+    sum += samples[i].power || 0;
+    if (i >= secs) sum -= samples[i - secs].power || 0;
+    if (i >= secs - 1) best = Math.max(best, sum / secs);
+  }
+  return Math.round(best);
+}
+function rampResult() {
+  const best = bestPower(ride.samples, 60);
+  if (!best) return;
+  const ftp = Math.round(best * 0.75);
+  const peak = ride.samples.reduce((m, x) => Math.max(m, x.target || 0), 0);
+  msg(`Ramp test: best 1-minute power ${best} W (last step reached ${peak} W). Estimated FTP: ${ftp} W.`);
+  setTimeout(() => {
+    if (confirm(`Your estimated FTP is ${ftp} W (75% of your best minute, ${best} W).\n\nUse ${ftp} W as your FTP for the % workouts?`)) {
+      $("ftp").value = ftp; localStorage.setItem("erg.ftp", ftp);
+      msg(`FTP set to ${ftp} W. Tap Save FIT to upload the test.`);
+    }
+  }, 300);
+}
+
 function pushTarget(force) {
   if (!ride) return;
   const { idx, watts } = targetAt(ride.steps, ride.elapsed);
@@ -603,7 +761,7 @@ $("btnStart").onclick = () => {
     const steps = validate();
     if (!steps) return;
     if (!trainer && !confirm("No trainer connected. Start anyway?")) return;
-    ride = { steps, elapsed: 0, running: false, stepIdx: -1, samples: [], startedAt: new Date(), lastTick: 0, target: null };
+    ride = { steps, elapsed: 0, running: false, stepIdx: -1, samples: [], laps: [], cur: null, text: $("wText").value, startedAt: new Date(), lastTick: 0, target: null };
     $("btnStop").disabled = false; $("btnSkip").disabled = false;
     $("wText").disabled = $("selWorkout").disabled = true;
   }
@@ -631,13 +789,16 @@ function onTick() {
     const fresh = (at) => Date.now() - at < 5000;
     const sp = currentSpeed();
     if (sp) distance += sp.kmh / 3.6;
+    const pNow = fresh(live.powerAt) ? live.power : null, hNow = fresh(live.hrAt) ? live.hr : null;
+    trackInterval(pNow, hNow);
     ride.samples.push({
-      t: Math.floor(ride.elapsed), time: Date.now(), target: ride.target,
+      t: Math.floor(ride.elapsed), time: Date.now(), target: ride.target, step: ride.stepIdx,
       power: fresh(live.powerAt) ? live.power : null,
       cadence: fresh(live.cadAt) ? live.cadence : null,
       hr: fresh(live.hrAt) ? live.hr : null,
       speed: sp ? sp.kmh : null, dist: distance,
     });
+    if (checkRampEnd()) return;
     // countdown beeps for the last 3 seconds of a step
     const s = ride.steps[ride.stepIdx];
     if (s) { const left = s.start + s.dur - ride.elapsed; if (left < 3.5 && left > 0.5) beep(660, .06); }
@@ -656,6 +817,7 @@ $("btnStop").onclick = () => { if (ride && confirm("Finish the ride now?")) fini
 function finish(done) {
   clearInterval(tick); tick = null;
   ride.running = false; ride.finished = true;
+  closeInterval();
   if (trainer) trainer.setTarget(0, true).catch(() => {});
   try { wakeLock && wakeLock.release(); } catch {}
   $("btnStart").textContent = "New ride"; $("btnStart").className = "ok";
@@ -666,6 +828,7 @@ function finish(done) {
   msg(done ? "Workout complete. Tap Save FIT to upload it to Strava." : "Ride finished. Tap Save FIT to upload it to Strava.");
   beep(880, .3);
   render();
+  if (isRampTest()) rampResult();
 }
 $("btnMinus").onclick = () => { bias = Math.max(.5, Math.round((bias - .05) * 100) / 100); pushTarget(true); render(); };
 $("btnPlus").onclick = () => { bias = Math.min(1.5, Math.round((bias + .05) * 100) / 100); pushTarget(true); render(); };
@@ -691,6 +854,10 @@ function render() {
   $("vBias").textContent = Math.round(bias * 100) + "%";
   if (!render.diagAt || Date.now() - render.diagAt > 1000) {
     render.diagAt = Date.now();
+    const groups = {};
+    for (const [key, { v, at }] of Object.entries(trainerData)) { const [g, k] = key.split("|"); (groups[g] = groups[g] || []).push([k, v, at]); }
+    $("allData").innerHTML = Object.entries(groups).map(([g, rows]) => `<tr><td colspan="2" style="color:var(--accent); padding-top:8px">${g}</td></tr>` +
+      rows.map(([k, v, at]) => `<tr${g !== "Device" && Date.now() - at > 5000 ? ' style="opacity:.5"' : ""}><td>${DATA_LABELS[k] || k}</td><td>${String(v).replace(/[<&]/g, "")}</td></tr>`).join("")).join("");
     $("diag").textContent = trainer ? `Services: ${diag.services.join(", ") || "-"}\n${diag.notes.join("\n")}\nFTMS bike data: ${diag.ibd || "nothing yet"}\nCycling power: ${diag.cps || "nothing yet"}\nSpeed/cadence: ${diag.csc || "nothing yet"}` : "Connect the trainer first.";
   }
   const sp = currentSpeed();
@@ -702,6 +869,12 @@ function render() {
   $("vTarget").textContent = ride.target ?? "--";
   $("vElapsed").textContent = fmt(ride.elapsed);
   $("vTotalLeft").textContent = fmt(T - ride.elapsed);
+  const c = ride.cur;
+  if (c && c.nP && !ride.finished) {
+    const avgP = Math.round(c.sumP / c.nP), pct = Math.round(avgP / (c.sumT / c.n) * 100);
+    $("vIntAvg").textContent = avgP;
+    $("vIntPct").innerHTML = isFinite(pct) ? `<span class="${pctClass(pct)}">${pct}% of target</span>` : "&nbsp;";
+  } else { $("vIntAvg").textContent = "--"; $("vIntPct").innerHTML = "&nbsp;"; }
   const s = ride.steps[ride.stepIdx];
   if (s && !ride.finished) {
     $("vStepLeft").textContent = fmt(s.start + s.dur - ride.elapsed);
@@ -731,8 +904,8 @@ function stamp(d) { return new Date(d).toISOString().replace(/\.\d+Z$/, "Z"); }
 function fileBase() { return "ride-" + stamp(ride.startedAt).slice(0, 16).replace(/[:T]/g, "-"); }
 
 $("btnExportCsv").onclick = () => {
-  const rows = ["seconds,time,target_w,power_w,cadence_rpm,heart_rate_bpm,speed_kmh,distance_m"];
-  ride.samples.forEach(s => rows.push([s.t, stamp(s.time), s.target ?? "", s.power ?? "", s.cadence ?? "", s.hr ?? "", s.speed != null ? s.speed.toFixed(1) : "", Math.round(s.dist || 0)].join(",")));
+  const rows = ["seconds,time,step,target_w,power_w,cadence_rpm,heart_rate_bpm,speed_kmh,distance_m"];
+  ride.samples.forEach(s => rows.push([s.t, stamp(s.time), s.step + 1, s.target ?? "", s.power ?? "", s.cadence ?? "", s.hr ?? "", s.speed != null ? s.speed.toFixed(1) : "", Math.round(s.dist || 0)].join(",")));
   download(fileBase() + ".csv", rows.join("\n"), "text/csv");
 };
 $("btnExportTcx").onclick = () => {
@@ -819,14 +992,24 @@ function buildFit(S) {
     [5, "u32", (s.dist || 0) * 100], [6, "u16", s.speed != null ? s.speed / 3.6 * 1000 : null], [7, "u16", s.power]]));
   f.msg(21, [[253, "u32", end], [0, "enum", 0], [1, "enum", 4]]); // timer stop all
   const summary = [[2, "u32", start], [7, "u32", elapsed], [8, "u32", elapsed], [9, "u32", dist * 100], [11, "u16", kcal]];
-  // lap: event=lap(9), stop(1), sport=cycling(2), sub_sport=indoor_cycling(6)
-  f.msg(19, [[253, "u32", end], [0, "enum", 9], [1, "enum", 1], ...summary,
-    [13, "u16", dist / elapsed * 1e6], [15, "u8", st.avgH], [16, "u8", st.maxH], [17, "u8", st.avgC],
-    [19, "u16", st.avgP], [20, "u16", st.maxP], [25, "enum", 2], [39, "enum", 6]]);
+  // one lap per workout step, so Strava / intervals.icu show each interval
+  const groups = [];
+  S.forEach(x => { const g = groups[groups.length - 1]; if (g && g.step === x.step) g.s.push(x); else groups.push({ step: x.step, s: [x] }); });
+  let prevDist = 0;
+  groups.forEach(g => {
+    const a = g.s[0], b = g.s[g.s.length - 1], t0 = ts(a.time), t1 = ts(b.time) + 1;
+    const lp = g.s.map(x => x.power).filter(v => v != null), lh = g.s.map(x => x.hr).filter(v => v), lc = g.s.map(x => x.cadence).filter(v => v != null);
+    const d = (b.dist || 0) - prevDist; prevDist = b.dist || 0;
+    const ms = (t1 - t0) * 1000;
+    // lap: event=lap(9), stop(1), sport=cycling(2), sub_sport=indoor_cycling(6)
+    f.msg(19, [[253, "u32", t1], [0, "enum", 9], [1, "enum", 1], [2, "u32", t0], [7, "u32", ms], [8, "u32", ms], [9, "u32", d * 100],
+      [11, "u16", lp.reduce((x, y) => x + y, 0) / 1000], [13, "u16", d / ms * 1e6], [15, "u8", avg(lh)], [16, "u8", lh.length ? Math.max(...lh) : null],
+      [17, "u8", avg(lc)], [19, "u16", avg(lp)], [20, "u16", lp.length ? Math.max(...lp) : null], [25, "enum", 2], [39, "enum", 6]]);
+  });
   // session
   f.msg(18, [[253, "u32", end], [0, "enum", 8], [1, "enum", 1], ...summary, [5, "enum", 2], [6, "enum", 6],
     [14, "u16", dist / elapsed * 1e6], [16, "u8", st.avgH], [17, "u8", st.maxH], [18, "u8", st.avgC],
-    [20, "u16", st.avgP], [21, "u16", st.maxP], [25, "u16", 0], [26, "u16", 1]]);
+    [20, "u16", st.avgP], [21, "u16", st.maxP], [25, "u16", 0], [26, "u16", groups.length]]);
   // activity
   const tzOff = -new Date().getTimezoneOffset() * 60;
   f.msg(34, [[253, "u32", end], [0, "u32", elapsed], [1, "u16", 1], [2, "enum", 0], [3, "enum", 26], [4, "enum", 1], [5, "u32", end + tzOff]]);
