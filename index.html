@@ -65,7 +65,7 @@
 </head>
 <body>
 
-<h1>ERG Rider <small id="ver">v1.4</small></h1>
+<h1>ERG Rider <small id="ver">v1.5</small></h1>
 
 <!-- Devices -->
 <div class="panel">
@@ -132,6 +132,19 @@
     <input id="ftp" type="number" inputmode="numeric" min="50" max="600" value="250" style="flex:0 0 90px">
     <span></span>
   </div>
+  <div class="row" style="align-items:center; margin-top:8px">
+    <label for="weight" style="flex:0 0 auto">Rider weight (kg)</label>
+    <input id="weight" type="number" inputmode="numeric" min="30" max="200" value="80" style="flex:0 0 90px">
+    <span></span>
+  </div>
+  <div class="row" style="align-items:center; margin-top:8px">
+    <label for="bikePos" style="flex:0 0 auto">Virtual bike</label>
+    <select id="bikePos" style="min-width:0">
+      <option value="0.32">Road bike, hoods</option>
+      <option value="0.28">Road bike, drops</option>
+      <option value="0.23">Triathlon / TT, aero</option>
+    </select>
+  </div>
   <div class="msg" id="wMsg"></div>
   <details style="margin-top:6px">
     <summary>How to write a workout</summary>
@@ -165,7 +178,7 @@
     • Keep the screen on and Bluefy in front during the ride. Set iPhone Auto-Lock to Never if the screen still dims.<br>
     • In ERG mode, power stays the same in any gear. A middle gear (e.g. 50×17) feels best.<br>
     • After riding, “Save FIT” makes a file for Strava, intervals.icu or Garmin Connect (marked as an indoor ride). TCX and CSV are there as backups.<br>
-    • Speed comes from the trainer. “Speed (est.)” means the app estimated it from your power (flat road, 80 kg).
+    • Speed and distance are a virtual road speed: what your power would give on a flat road with no wind, using your weight and the virtual bike you pick. The Tuo’s real wheel speed (which depends on your gear in ERG) is under Trainer details.
   </div>
 </details>
 
@@ -228,15 +241,16 @@ const live = { power: null, cadence: null, hr: null, speed: null, powerAt: 0, ca
 let distance = 0; // metres ridden
 
 // Flat-road speed for a given power (used only when the trainer sends no speed).
+// Virtual road speed: flat road, no wind. Rider weight + 9 kg bike, CdA from the chosen position.
 function speedFromPower(w) {
   if (!w || w <= 0) return 0;
-  const cda = 0.32, crr = 0.004, mass = 80, rho = 1.2;
+  const cda = +(localStorage.getItem("erg.cda") || 0.32), crr = 0.004, rho = 1.2;
+  const mass = (+(localStorage.getItem("erg.weight")) || 80) + 9;
   let lo = 0, hi = 30;
   for (let i = 0; i < 40; i++) { const v = (lo + hi) / 2; (0.5 * rho * cda * v ** 3 + crr * mass * 9.81 * v > w) ? hi = v : lo = v; }
   return lo * 3.6;
 }
 function currentSpeed() {
-  if (live.speed != null && Date.now() - live.speedAt < 5000) return { kmh: live.speed, est: false };
   if (live.power != null && Date.now() - live.powerAt < 5000) return { kmh: speedFromPower(live.power), est: true };
   return null;
 }
@@ -377,6 +391,10 @@ $("btnDelete").onclick = () => {
 $("ftp").value = localStorage.getItem("erg.ftp") || 250;
 $("ftp").oninput = () => { localStorage.setItem("erg.ftp", $("ftp").value); validate(); };
 $("wText").oninput = validate;
+$("weight").value = localStorage.getItem("erg.weight") || 80;
+$("weight").oninput = () => localStorage.setItem("erg.weight", $("weight").value);
+$("bikePos").value = localStorage.getItem("erg.cda") || "0.32";
+$("bikePos").onchange = () => localStorage.setItem("erg.cda", $("bikePos").value);
 
 function validate() {
   if (ride) return;
@@ -883,7 +901,7 @@ function render() {
   }
   const sp = currentSpeed();
   $("vSpeed").textContent = sp ? sp.kmh.toFixed(1) : "--";
-  $("lSpeed").textContent = sp && sp.est ? "Speed (est.)" : "Speed";
+  $("lSpeed").textContent = "Virtual speed";
   $("vDist").textContent = (distance / 1000).toFixed(1);
   if (!ride) { $("vTarget").textContent = "--"; return; }
   const T = totalDur(ride.steps);
